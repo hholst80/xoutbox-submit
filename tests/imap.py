@@ -25,7 +25,7 @@ else:
     out, sent, drafts = "OUTBOX", "Sent", "Drafts"
 cap = m.capability()[1][0].decode()
 print(cap, flush=True)
-msg = b"From: alias@example.invalid\r\nTo: b@example.invalid\r\nSubject: test\r\n\r\nbody\r\n"
+msg = b"From: alias@example.invalid\r\nTo: b@example.invalid\r\nMessage-ID: <same@example.invalid>\r\nSubject: test\r\n\r\nbody\r\n"
 if sys.argv[1] == "courier" and not Path("/patched-imapd").exists():
     assert "XOUTBOXSENT=" not in cap
     assert m._simple_command("ENABLE", "XOUTBOXSENT")[0] == "OK"
@@ -54,34 +54,41 @@ def check(o, s, n):
     assert actual == (o, s, n)
 
 
-m.append(drafts, None, None, msg)
+# An identical, unrelated submission must survive all enabled commands.
+admin = connect()
+assert admin._simple_command("ENABLE", "XOUTBOXSENT=" + sent)[0] == "OK"
+assert b"XOUTBOXSENT" not in admin.response("ENABLED")[1]
+assert admin.append(out, None, None, msg)[0] == "OK"
+admin.select(out)
+# Cleanup must not expunge other messages already flagged for deletion.
+assert admin.store("1", "+FLAGS", r"(\Deleted)")[0] == "OK"
+original = admin.uid("SEARCH", None, "ALL")[1]
+assert len(original[0].split()) == 1
+admin.logout()
+check(1, 0, 1)
+assert m.append(drafts, None, None, msg)[0] == "OK"
+assert count(out) == 1
 assert m.append(out, None, None, msg)[0] == "OK"
-check(1, 1, 1)
+check(1, 1, 2)
 m.select(drafts)
 assert m.copy("1", out)[0] == "OK"
-check(2, 2, 2)
+check(1, 2, 3)
 (b / "reject").touch()
 assert m.append(out, None, None, msg)[0] == "NO"
-check(2, 2, 2)
+check(1, 2, 3)
 (b / "reject").unlink()
 d = b / "Maildir/.Sent/new"
 d.rename(d.parent / "offline")
 m.select(drafts)
 assert m.uid("COPY", "1", out)[0] == "OK"
-print("UID COPY", m.response("COPYUID"))
+receipt = m.response("COPYUID")[1][0]
+assert receipt and receipt.split()[-1] != original[0], receipt
 assert len(list((b / "spool").glob("*.accepted"))) == 1
 (d.parent / "offline").rename(d)
-check(3, 2, 3)
-# A separate maintenance session performs cleanup before the retry.
-admin = connect()
-assert admin._simple_command("ENABLE", "XOUTBOXSENT=" + sent)[0] == "OK"
-assert b"XOUTBOXSENT" not in admin.response("ENABLED")[1]
-admin.select(out)
-assert admin.store("1:3", "+FLAGS", "(\\Deleted)")[0] == "OK"
-assert admin.expunge()[0] == "OK"
-assert admin.append(out, None, None, msg)[0] == "OK"
-admin.logout()
 check(1, 2, 4)
+assert count(drafts) == 1
+m.select(out)
+assert m.uid("SEARCH", None, "ALL")[1] == original
 for _ in range(2):
     subprocess.run(
         ["/usr/local/libexec/xoutbox-submit", "recover", "lab"],
@@ -97,6 +104,7 @@ assert not list((b / "spool").glob("*.accepted"))
 m.logout()
 with connect() as fresh:
     assert fresh.append(out, None, None, msg)[0] == "OK"
+    assert fresh.select(out)[1] == [b"2"]
     assert fresh.select(sent)[1] == [b"3"]
     assert len((b / "mta.log").read_text().splitlines()) == 5
     assert not list((b / "spool").iterdir())

@@ -12,7 +12,44 @@
  	if (magictrash())
 --- a/libs/imap/imapd.c
 +++ b/libs/imap/imapd.c
-@@ -4566,6 +4566,9 @@
+@@ -702,6 +702,27 @@
+ #endif
+ }
+ 
++/* Only remove the file just published by this command. A concurrent
++** flag rename can leave it for the normal retention policy. */
++static void cleanup_outbox(const char *mailbox, const struct uidplus_info *u)
++{
++	const char *sent=getenv("XOUTBOXSENT");
++	struct stat st;
++
++	if (!u || !sent || strcmp(sent, "1") || !is_outbox(mailbox))
++		return;
++	if (stat(u->curfilename, &st) || unlink(u->curfilename))
++	{
++		perror("XOUTBOXSENT: deferred outbox cleanup");
++		return;
++	}
++	if (u->newkeywords)
++		unlink(u->newkeywords);
++	if (maildirquota_countfolder(mailbox) &&
++	    maildirquota_countfile(u->curfilename))
++		maildir_quota_deleted(".", -st.st_size, -1);
++}
++
+ static int store_mailbox(const char *tag, const char *mailbox,
+ 			 struct	imapflags *flags,
+ 			 struct libmail_kwMessage *keywords,
+@@ -889,6 +910,8 @@
+ 
+ 		rc=imapscan_maildir(&new_maildir_info, mailbox, 0, 0,
+ 				    &new_uidplus_info);
++		if (!rc)
++			cleanup_outbox(mailbox, &new_uidplus_info);
+ 
+ 		if (new_uidplus_info.tmpkeywords)
+ 			free(new_uidplus_info.tmpkeywords);
+@@ -4566,6 +4589,9 @@
  
  	if (strcmp(curtoken->tokenbuf, "ENABLE") == 0)
  	{
@@ -22,7 +59,7 @@
  		while (nexttoken()->tokentype != IT_EOL)
  		{
  			switch (curtoken->tokentype) {
-@@ -4577,13 +4580,22 @@
+@@ -4577,13 +4603,22 @@
  				{
  					enabled_utf8=1;
  				}
@@ -45,7 +82,15 @@
  		if (enabled_utf8)
  			writes(" UTF8=ACCEPT");
  		writes("\r\n");
-@@ -6781,6 +6793,8 @@
+@@ -6550,6 +6585,7 @@
+ 			return (0);
+ 		}
+ 
++		cleanup_outbox(mailbox, copy_info.uidplus_list);
+ 		dirsync(mailbox);
+ 
+ 		writes(tag);
+@@ -6781,6 +6817,8 @@
  		protocol="IMAP";
  
  	setenv("IMAP_STARTTLS", "NO", 1);	/* No longer grok STARTTLS */

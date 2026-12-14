@@ -141,7 +141,13 @@ the spool before taking any action.
 
 The mail service operator must monitor errors, resolve uncertain outcomes
 and notify account owners of persistent filing failures. The helper does
-not send these notifications or delete OUTBOX messages. MTA handoff and
+not send these notifications or delete OUTBOX messages.
+
+With XOUTBOXSENT enabled, the Courier patch and current Dovecot plugin
+remove the new OUTBOX copy immediately after committing it. This also
+applies when a durable filing job is waiting for recovery. Keep scheduled
+cleanup for interrupted commands and cleanup failures. Without ENABLE,
+submission follows the usual outbox retention policy. MTA handoff and
 the local filesystem do not share an atomic transaction.
 
 ## Tests
