@@ -16,7 +16,7 @@ CMD ["sh", "tests/imap.sh", "courier"]
 FROM build AS dovecot
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dovecot-dev dovecot-imapd
 COPY --from=plugin /Makefile /xoutbox.c /plugin/
-RUN make -C /plugin SUBMIT=/usr/local/libexec/dovecot-submit install
+RUN make -C /plugin install
 COPY --from=build /stage/ /
 CMD ["sh", "tests/imap.sh", "dovecot"]
 

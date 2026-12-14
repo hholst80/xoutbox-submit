@@ -66,9 +66,12 @@ for example by including `Outbox:1` in the existing `IMAP_EMPTYTRASH` list.
 
 ### Dovecot
 
-In the dovecot-xoutbox plugin repository install the plugin with
-`make install SUBMIT=/usr/local/libexec/dovecot-submit`.
-The plugin passes the Dovecot username as its only argument.
+The plugin's default path `/usr/local/libexec/xoutbox-submit` and the
+explicit `dovecot-submit` entry point both accept the Dovecot username
+as their only argument. Check for an existing custom adapter before
+installing the helper at the default path. When the plugin provides
+`XOUTBOX_SIZE`, the helper rejects incomplete input before MTA handoff.
+Courier and older plugins do not provide this length check.
 Add the following to the applicable IMAP service configuration.
 
 ```text
@@ -116,6 +119,9 @@ reports a nonzero result if busy or if jobs need attention. A normal
 MTA rejection removes the staged file. Each attempt uses a new random
 identifier, even for identical messages. An atomic move consumes the
 pending file so later recovery cannot publish it again.
+If the rename succeeds but a directory sync fails, the helper reports
+an error. The MTA has already accepted the message. Inspect Sent and
+the spool before taking any action.
 
 The mail service operator must monitor errors, resolve uncertain outcomes
 and notify account owners of persistent filing failures. The helper does

@@ -30,6 +30,7 @@ def test(base):
     mta.chmod(0o755)
     shutil.copytree("src", base / "src")
     shutil.copy("Makefile", base)
+    shutil.copy("tests/fail-sync.c", base)
     subprocess.run(
         [
             "make",
@@ -37,18 +38,22 @@ def test(base):
             f"LIBEXEC={base}/bin",
             f"CONFIG={config}",
             f"SENDMAIL={mta}",
+            "LDFLAGS=fail-sync.c -Wl,--wrap=fsync",
         ],
         cwd=base,
         check=True,
     )
 
-    def run(program="dovecot-submit", args=("lab",), msg=message, ok=True):
+    def run(program="dovecot-submit", args=("lab",), msg=message, ok=True, size=None):
+        env = {"AUTHENTICATED": "lab"}
+        if size is not None:
+            env["XOUTBOX_SIZE"] = str(size)
         result = subprocess.run(
             [base / "bin" / program, *args],
             input=msg,
             check=False,
             cwd=home,
-            env={"AUTHENTICATED": "lab"},
+            env=env,
             stderr=subprocess.PIPE,
             **(
                 {"user": uid, "group": gid, "extra_groups": []}
@@ -65,6 +70,10 @@ def test(base):
         return (home / "mta.log").read_text().count("accepted")
 
     run(args=("unknown",), ok=False)
+    run(msg=message[:-3], size=len(message), ok=False)
+    run(size=len(message) - 1, ok=False)
+    run(size="invalid", ok=False)
+    assert not (home / "mta.log").exists()
     run("courier-submit", ("-oi", "-t", "-f", "other@example.invalid"), ok=False)
     for bad in (
         b"From: other@example.invalid\n" + message,
@@ -77,7 +86,7 @@ def test(base):
     run(ok=False)
     (home / "reject").unlink()
     assert not list(spool.iterdir()) and not list(sent.iterdir())
-    run()
+    run("xoutbox-submit", size=len(message))
     run("courier-submit", ("-oi", "-t", "-f", "alias@example.invalid"))
     assert count() == 2 and len(list(sent.iterdir())) == 2
     assert all(p.read_bytes() == message for p in sent.iterdir())
@@ -89,11 +98,17 @@ def test(base):
     repair()
     repair()
     assert count() == 3 and len(list(sent.iterdir())) == 3
+    (home / "fail-sync").symlink_to(sent)
+    run(ok=False)
+    (home / "fail-sync").unlink()
+    repair()
+    assert count() == 4 and len(list(sent.iterdir())) == 4
+    assert not list(spool.iterdir())
     (home / "interrupt").touch()
     run(ok=False)
     repair(False)
     assert len(list(spool.glob("*.submitting"))) == 1
-    assert count() == 4 and len(list(sent.iterdir())) == 3
+    assert count() == 5 and len(list(sent.iterdir())) == 4
     print(
         "Both entry points, authorization, rejection, recovery and uncertain handoff passed"
     )

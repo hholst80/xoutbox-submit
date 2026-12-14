@@ -61,7 +61,8 @@ int main(int argc, char **argv)
             return EX_NOPERM;
         return run(id, argc == 5 ? argv[4] : NULL, 0);
     }
-    if (!strcmp(name, "dovecot-submit") && argc == 2)
+    if (argc == 2 && (!strcmp(name, "dovecot-submit") ||
+                      !strcmp(name, "xoutbox-submit")))
         return run(argv[1], NULL, 0);
     if (!strcmp(name, "xoutbox-submit") && argc == 3 &&
         !strcmp(argv[1], "recover"))

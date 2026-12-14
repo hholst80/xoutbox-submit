@@ -3,8 +3,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <spawn.h>
-#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/random.h>
@@ -67,20 +68,42 @@ static int handoff(int input, const char *sender)
 
 /* Atomic same-filesystem move consumes the only pending name. An IMAP
    reader can rename new/ to cur/ without leaving a job to replay. */
-static int publish(int spool, const char *job, const struct account *a)
+enum filing { FILED, PENDING, UNCERTAIN };
+
+static enum filing publish(int spool, const char *job, const struct account *a)
 {
     int dest = open(a->sent, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dest < 0)
-        return -1;
+        return PENDING;
     char name[64];
     snprintf(name, sizeof name, "%.*s.xoutbox", ID_LEN, job);
-    int rc = renameat2(spool, job, dest, name, RENAME_NOREPLACE);
-    if (rc == 0 && (fsync(dest) || fsync(spool))) {
+    enum filing result = FILED;
+    if (renameat2(spool, job, dest, name, RENAME_NOREPLACE) < 0) {
+        result = PENDING;
+    } else if (fsync(dest) || fsync(spool)) {
         fprintf(stderr, "xoutbox: check durability of sent copy %s\n", name);
-        rc = -1;
+        result = UNCERTAIN;
     }
     close(dest);
-    return rc;
+    return result;
+}
+
+static int check_size(int fd)
+{
+    const char *expected = getenv("XOUTBOX_SIZE");
+    /* Courier and older plugins do not supply a byte count. */
+    if (!expected)
+        return 0;
+    struct stat st;
+    if (fstat(fd, &st))
+        return EX_IOERR;
+    char actual[32];
+    snprintf(actual, sizeof actual, "%" PRIdMAX, (intmax_t)st.st_size);
+    if (strcmp(actual, expected)) {
+        fputs("xoutbox: input length mismatch\n", stderr);
+        return EX_DATAERR;
+    }
+    return 0;
 }
 
 static int process(int spool, const struct account *a)
@@ -102,7 +125,11 @@ static int process(int spool, const struct account *a)
         return EX_OSERR;
     }
     int status = save_message(out, a->sender);
-    if (!status && (fflush(out) || fsync(fd) || fseek(out, 0, SEEK_SET)))
+    if (!status && fflush(out))
+        status = EX_IOERR;
+    if (!status)
+        status = check_size(fd);
+    if (!status && (fsync(fd) || fseek(out, 0, SEEK_SET)))
         status = EX_IOERR;
     if (status || renameat2(spool, prepared, spool, active, RENAME_NOREPLACE)) {
         fclose(out);
@@ -129,9 +156,11 @@ static int process(int spool, const struct account *a)
         fprintf(stderr, "xoutbox: MTA accepted %s, check spool immediately\n", id);
         return EX_IOERR;
     }
-    if (publish(spool, accepted, a) < 0)
+    enum filing result = publish(spool, accepted, a);
+    if (result != FILED)
         fprintf(stderr, "xoutbox: MTA accepted %s, check sent copy\n", id);
-    return 0;
+    /* Only a failed rename leaves a durable job for recovery. */
+    return result == UNCERTAIN ? EX_IOERR : 0;
 }
 
 int submit(const struct account *a)
@@ -170,7 +199,7 @@ int recover(const struct account *a)
         if (strcmp(name + ID_LEN, ACCEPTED) ||
             fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) ||
             !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
-            st.st_nlink != 1 || publish(fd, name, a) < 0) {
+            st.st_nlink != 1 || publish(fd, name, a) != FILED) {
             fprintf(stderr, "xoutbox: inspect pending job %.*s\n", ID_LEN, name);
             status = EX_TEMPFAIL;
         }
