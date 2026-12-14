@@ -1,0 +1,147 @@
+# xoutbox-submit
+
+A Linux C99 submission helper for the optional **Leet RFC 0002 — XOUTBOXSENT**
+extension to [Leet RFC 0001 — XOUTBOX](https://rfc.mq.consulting/rfc-0001.html).
+One executable serves Courier-IMAP and [dovecot-xoutbox](https://github.com/hholst80/dovecot-xoutbox).
+It submits to a local sendmail-compatible MTA and files a private copy in Maildir.
+Basic XOUTBOX submission can use a different submission program.
+
+## Build
+
+```sh
+make
+sudo make install
+```
+
+The Makefile builds with `-std=c99` and Linux interfaces including
+`getrandom` and `renameat2`. Override `LIBEXEC`, `CONFIG`, `SENDMAIL` or
+`DESTDIR` on the install command line. The default executable directory is
+`/usr/local/libexec`. Keep the executable, configuration and their parent
+directories under administrator control. Run as the unprivileged mailbox
+owner. The helper rejects root and set-ID execution.
+
+## Account configuration
+
+Create `/etc/xoutbox.conf` with one whitespace-separated row per account.
+The columns are authenticated username, authorized sender, private spool
+directory and the sent Maildir's **new** directory.
+
+```text
+alice alice@example.org /srv/mail/alice/spool /srv/mail/alice/Maildir/.Sent/new
+```
+
+- Use unique login names. The first matching row selects the sender and paths.
+- Pre-create the private spool with mode 0700 owned by the account's mail UID.
+  Use one spool per account, outside IMAP-visible directories. Keep its
+  destination fixed until all pending jobs are resolved.
+- Provision the Sent Maildir on the same local filesystem as the spool.
+  The helper uses an atomic rename and does not create mailbox directories.
+  Point the destination at the mailbox advertised in XOUTBOXSENT.
+- Use only trusted mail services. The helper trusts the calling process
+  for the login identity. Do not expose it to untrusted users sharing
+  the mail UID. Restrict access to both mailboxes and the spool.
+- This version supports plain Maildir. Direct filing bypasses server-side
+  quota accounting, storage encryption, compression and delivery hooks.
+  Do not enable it where those features are required. Apply storage limits
+  and monitor capacity separately.
+
+## Server integration
+
+Choose one entry point. The executable selects its interface by invocation
+name. Do not combine it with another automatic filing or submission rule.
+
+### Courier
+
+```ini
+OUTBOX=.Outbox
+SENDMAIL=/usr/local/libexec/courier-submit
+```
+
+Courier supplies `AUTHENTICATED` and passes `-oi -t` with an optional
+`-f sender`. The latter must match the login or the configured sender.
+Keep `HEADERFROM` disabled to avoid modifying the stored copy.
+Add `XOUTBOXSENT=INBOX.Sent` to the existing capability lists, including
+the TLS override if configured. Set up separate retention for Outbox,
+for example by including `Outbox:1` in the existing `IMAP_EMPTYTRASH` list.
+
+### Dovecot
+
+In the dovecot-xoutbox plugin repository install the plugin with
+`make install SUBMIT=/usr/local/libexec/dovecot-submit`.
+The plugin passes the Dovecot username as its only argument.
+Add the following to the applicable IMAP service configuration.
+
+```text
+protocol imap {
+  imap_capability {
+    "XOUTBOXSENT=Sent" = yes
+  }
+}
+```
+
+For either server, configure outbox cleanup, periodic recovery and owner
+notifications before advertising the capability. Check the authenticated
+capability list. A client unaware of XOUTBOXSENT may file a duplicate copy.
+
+## Submission and recovery
+
+The helper accepts a single simple From address, optionally with a display
+name, that matches the configured sender exactly. A Sender field must
+also match. Folded sender fields and Resent-* fields are rejected.
+The message must have a nonempty To, Cc or Bcc field. The MTA handles
+address parsing, recipient policy and removal of Bcc from transmitted mail.
+Use a trusted MTA with those semantics. The private sent copy retains Bcc.
+
+The helper stages the original message before invoking
+`/usr/sbin/sendmail -oi -t -f <configured sender>`. Exit zero means the MTA
+accepted the message and a sent copy or recoverable filing job exists.
+Final delivery can fail later. A nonzero result does not rule out prior
+acceptance. **Never automatically resubmit after an error.**
+
+Run recovery periodically for each account as its mail UID, for example
+from a systemd timer or cron.
+
+```sh
+/usr/local/libexec/xoutbox-submit recover alice
+```
+
+| File suffix | Meaning | Recovery action |
+|---|---|---|
+| `.prepared` | Input was being written | Inspect and remove abandoned partial input |
+| `.submitting` | Handoff result uncertain | Check MTA records manually |
+| `.accepted` | MTA accepted the message | Retry filing only |
+
+Recovery never calls the MTA. It takes an exclusive spool lock and
+reports a nonzero result if busy or if jobs need attention. A normal
+MTA rejection removes the staged file. Each attempt uses a new random
+identifier, even for identical messages. An atomic move consumes the
+pending file so later recovery cannot publish it again.
+
+The mail service operator must monitor errors, resolve uncertain outcomes
+and notify account owners of persistent filing failures. The helper does
+not send these notifications or delete OUTBOX messages. MTA handoff and
+the local filesystem do not share an atomic transaction.
+
+## Tests
+
+Run `make test` as an ordinary user with Python 3.10+ and a C compiler.
+The tests substitute a local MTA and cover rejection, interruption,
+duplicate intentional submissions and recovery. For integration tests,
+check out dovecot-xoutbox alongside this repository and run in disposable
+containers with Docker BuildKit.
+
+```sh
+for server in courier dovecot postfix; do
+    docker build --build-context plugin=../dovecot-xoutbox \
+        -f tests/Dockerfile --target "$server" -t "submit-test:$server" .
+    docker run --rm --network none "submit-test:$server"
+done
+```
+
+The IMAP tests simulate MTA acceptance. A separate offline Postfix test
+checks local maildrop and the private copy. No external delivery occurs.
+The offline Postfix pickup warning is expected.
+
+## License
+
+[MIT](LICENSE)

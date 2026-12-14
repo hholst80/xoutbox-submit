@@ -1,0 +1,16 @@
+#!/usr/bin/python3
+import os
+import signal
+import sys
+from pathlib import Path
+
+base = Path(__file__).parent
+assert sys.argv[1:] == ["-oi", "-t", "-f", "alias@example.invalid"]
+message = sys.stdin.buffer.read()
+assert message.startswith(b"From:")
+if (base / "reject").exists():
+    sys.exit(75)
+with (base / "mta.log").open("ab") as log:
+    log.write(b"accepted\n")
+if (base / "interrupt").exists():
+    os.kill(os.getpid(), signal.SIGKILL)
