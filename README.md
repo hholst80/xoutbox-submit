@@ -3,7 +3,8 @@
 A Linux C99 submission helper for the optional **Leet RFC 0002 — XOUTBOXSENT**
 extension to [Leet RFC 0001 — XOUTBOX](https://rfc.mq.consulting/rfc-0001.html).
 One executable serves Courier-IMAP and [dovecot-xoutbox](https://github.com/hholst80/dovecot-xoutbox).
-It submits to a local sendmail-compatible MTA and files a private copy in Maildir.
+It submits to a local sendmail-compatible MTA and files a private copy
+in Maildir only when the client enables server filing.
 Basic XOUTBOX submission can use a different submission program.
 
 ## Build
@@ -50,18 +51,29 @@ alice alice@example.org /srv/mail/alice/spool /srv/mail/alice/Maildir/.Sent/new
 Choose one entry point. The executable selects its interface by invocation
 name. Do not combine it with another automatic filing or submission rule.
 
+The IMAP server passes the connection's filing decision on **each call**.
+Only `XOUTBOXSENT=1` requests a sent copy. An absent variable or `0` leaves
+filing to the client. Other values stop submission before MTA handoff.
+Never set this variable globally. Older helpers always filed a copy.
+Upgrade both components together and remove any old static advertisement
+before switching to the negotiated extension.
+
 ### Courier
 
 ```ini
 OUTBOX=.Outbox
+OUTBOX_SENT=.Sent
 SENDMAIL=/usr/local/libexec/courier-submit
 ```
 
 Courier supplies `AUTHENTICATED` and passes `-oi -t` with an optional
 `-f sender`. The latter must match the login or the configured sender.
 Keep `HEADERFROM` disabled to avoid modifying the stored copy.
-Add `XOUTBOXSENT=INBOX.Sent` to the existing capability lists, including
-the TLS override if configured. Set up separate retention for Outbox,
+Stock Courier supports submission only. For negotiated filing apply
+[`courier/5.2.11.patch`](courier/5.2.11.patch) with `patch -p1` at the
+root of the Debian courier 1.4.1 source tree and rebuild Courier-IMAP.
+The patch supports the fixed destination `INBOX.Sent`. With the settings
+above it advertises `XOUTBOXSENT=INBOX.Sent` automatically. Set up separate retention for Outbox,
 for example by including `Outbox:1` in the existing `IMAP_EMPTYTRASH` list.
 
 ### Dovecot
@@ -84,7 +96,10 @@ protocol imap {
 
 For either server, configure outbox cleanup, periodic recovery and owner
 notifications before advertising the capability. Check the authenticated
-capability list. A client unaware of XOUTBOXSENT may file a duplicate copy.
+capability list. After login and before mailbox selection, the client can
+send `ENABLE XOUTBOXSENT`. It must see both `* ENABLED XOUTBOXSENT` and
+tagged `OK` before it leaves filing to the server on this connection.
+Pending filing requests keep their original decision after disconnect.
 
 ## Submission and recovery
 
@@ -97,7 +112,8 @@ Use a trusted MTA with those semantics. The private sent copy retains Bcc.
 
 The helper stages the original message before invoking
 `/usr/sbin/sendmail -oi -t -f <configured sender>`. Exit zero means the MTA
-accepted the message and a sent copy or recoverable filing job exists.
+accepted the message. With filing enabled it also means that a sent copy
+or recoverable filing job exists.
 Final delivery can fail later. A nonzero result does not rule out prior
 acceptance. **Never automatically resubmit after an error.**
 
@@ -144,6 +160,14 @@ for server in courier dovecot postfix; do
 done
 ```
 
+The Courier test uses stock Courier by default. To test the patched server,
+run the same image with your rebuilt Debian binary mounted at `/patched-imapd`.
+
+```sh
+docker run --rm --network none -v "$PWD/libs/imap/imapd:/patched-imapd:ro" submit-test:courier
+```
+
+Run this command from the built Courier source tree.
 The IMAP tests simulate MTA acceptance. A separate offline Postfix test
 checks local maildrop and the private copy. No external delivery occurs.
 The offline Postfix pickup warning is expected.

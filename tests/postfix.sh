@@ -8,7 +8,7 @@ chmod 700 /tmp/testuser/spool
 chown -R 1000:1000 /tmp/testuser
 echo 'lab alias@example.invalid /tmp/testuser/spool /tmp/testuser/Maildir/.Sent/new' >/etc/xoutbox.conf
 printf 'From: alias@example.invalid\nTo: a@example.invalid\nBcc: b@example.invalid\nSubject: filing\n\ntest\n' |
-    setpriv --reuid=1000 --regid=1000 --clear-groups /usr/local/libexec/dovecot-submit lab
+    XOUTBOXSENT=1 setpriv --reuid=1000 --regid=1000 --clear-groups /usr/local/libexec/dovecot-submit lab
 set -- /var/spool/postfix/maildrop/*
 test "$#" = 1
 postcat "$1" | grep -q 'b@example.invalid'

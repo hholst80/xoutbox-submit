@@ -108,6 +108,10 @@ static int check_size(int fd)
 
 static int process(int spool, const struct account *a)
 {
+    const char *mode = getenv("XOUTBOXSENT");
+    if (mode && strcmp(mode, "0") && strcmp(mode, "1"))
+        return EX_CONFIG;
+    int file_sent = mode && !strcmp(mode, "1");
     char id[ID_LEN + 1], prepared[64], active[64], accepted[64];
     if (new_id(id) < 0)
         return EX_OSERR;
@@ -129,8 +133,15 @@ static int process(int spool, const struct account *a)
         status = EX_IOERR;
     if (!status)
         status = check_size(fd);
-    if (!status && (fsync(fd) || fseek(out, 0, SEEK_SET)))
+    if (!status && ((file_sent && fsync(fd)) || fseek(out, 0, SEEK_SET)))
         status = EX_IOERR;
+    /* Without ENABLE, keep only an anonymous input file during handoff.
+       No recovery job can ever publish this message. */
+    if (!status && !file_sent) {
+        status = unlinkat(spool, prepared, 0) ? EX_IOERR : handoff(fd, a->sender);
+        fclose(out);
+        return status < 0 ? EX_TEMPFAIL : status;
+    }
     if (status || renameat2(spool, prepared, spool, active, RENAME_NOREPLACE)) {
         fclose(out);
         unlinkat(spool, prepared, 0);

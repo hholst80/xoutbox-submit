@@ -44,8 +44,10 @@ def test(base):
         check=True,
     )
 
-    def run(program="dovecot-submit", args=("lab",), msg=message, ok=True, size=None):
+    def run(program="dovecot-submit", args=("lab",), msg=message, ok=True, size=None, mode="1"):
         env = {"AUTHENTICATED": "lab"}
+        if mode is not None:
+            env["XOUTBOXSENT"] = mode
         if size is not None:
             env["XOUTBOX_SIZE"] = str(size)
         result = subprocess.run(
@@ -64,7 +66,7 @@ def test(base):
         assert (result.returncode == 0) == ok, (args, result.stderr)
 
     def repair(ok=True):
-        run("xoutbox-submit", ("recover", "lab"), b"", ok)
+        run("xoutbox-submit", ("recover", "lab"), b"", ok, mode=None)
 
     def count():
         return (home / "mta.log").read_text().count("accepted")
@@ -73,6 +75,7 @@ def test(base):
     run(msg=message[:-3], size=len(message), ok=False)
     run(size=len(message) - 1, ok=False)
     run(size="invalid", ok=False)
+    run(mode="true", ok=False)
     assert not (home / "mta.log").exists()
     run("courier-submit", ("-oi", "-t", "-f", "other@example.invalid"), ok=False)
     for bad in (
@@ -84,7 +87,13 @@ def test(base):
         run(msg=bad, ok=False)
     (home / "reject").touch()
     run(ok=False)
+    run(mode="0", ok=False)
     (home / "reject").unlink()
+    run(mode="0")
+    run("courier-submit", ("-oi", "-t"), mode=None)
+    repair()
+    assert count() == 2
+    (home / "mta.log").unlink()
     assert not list(spool.iterdir()) and not list(sent.iterdir())
     run("xoutbox-submit", size=len(message))
     run("courier-submit", ("-oi", "-t", "-f", "alias@example.invalid"))
